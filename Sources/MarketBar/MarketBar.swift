@@ -687,10 +687,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         startAccessibilityRestartMonitoring()
         setupHoverTracking()
         floatingCharacterController.setSize(floatingCharacterSize)
+        let startupQuote = displayedQuote
         floatingCharacterController.update(
-            price: format(price: currentPrice),
-            numericPrice: currentPrice,
-            isNegative: currentPriceInfo.isNegative
+            price: startupQuote.text,
+            numericPrice: startupQuote.numericPrice,
+            isNegative: startupQuote.isNegative
         )
         floatingCharacterController.setVisible(effectiveCharacterVisible)
         reminderCenter.start()
@@ -1027,7 +1028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let attributed = NSAttributedString(
             string: meetingMode.isOn
                 ? "——"
-                : menuBarDisplay.title(goldPrice: currentPrice, quotes: currentStockQuotes),
+                : displayedQuote.text,
             attributes: [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
                 .foregroundColor: NSColor.labelColor,
@@ -1045,6 +1046,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             button.toolTip = nil
         }
+    }
+
+    /// 菜单栏数字和举牌第一行共用的当前显示值（跟着「菜单栏显示」的选择走）。
+    private var displayedQuote: MenuBarQuote {
+        menuBarDisplay.quote(
+            goldPrice: currentPrice,
+            goldIsNegative: currentPriceInfo.isNegative,
+            quotes: currentStockQuotes
+        )
     }
 
     /// 人物最终该不该显示 = 用户自己的偏好 且 不在会议模式。
@@ -1254,10 +1264,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastUpdateTime = nil
         updateStatusTitle()
         floatingCharacterController.resetQuoteHistory()
+        let quote = displayedQuote
         floatingCharacterController.update(
-            price: format(price: currentPrice),
-            numericPrice: currentPrice,
-            isNegative: nil
+            price: quote.text,
+            numericPrice: quote.numericPrice,
+            isNegative: quote.isNegative
         )
         rebuildMenu()
         saveSettings()
@@ -1381,7 +1392,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard display != menuBarDisplay else { return }
 
         menuBarDisplay = display
+        floatingCharacterController.resetQuoteHistory()
         updateStatusTitle()
+        updateFloatingCharacter()
         rebuildMenu()
         saveSettings()
         // 选中的标的可能这几秒刚要刷新；马上拉一次，不用等下一个定时器
@@ -1451,6 +1464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 菜单栏选中的标的被移出自选时，回到金价；否则保留原选择
         if resetMenuBarDisplayIfStockRemoved() { saveSettings() }
         updateStatusTitle()
+        updateFloatingCharacter()
         if hoverPanel?.isVisible == true { updateHoverPanelContent() }
     }
 
@@ -2423,15 +2437,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let greeting = marketClosedGreeting() {
             floatingCharacterController.update(
                 price: greeting.headline,
-                numericPrice: currentPrice,
+                numericPrice: displayedQuote.numericPrice,
                 isNegative: nil,
                 profitLossText: greeting.greeting
             )
         } else {
+            let quote = displayedQuote
             floatingCharacterController.update(
-                price: format(price: currentPrice),
-                numericPrice: currentPrice,
-                isNegative: currentPriceInfo.isNegative,
+                price: quote.text,
+                numericPrice: quote.numericPrice,
+                isNegative: quote.isNegative,
                 profitLossText: totalProfitLossText() ?? ""
             )
         }
