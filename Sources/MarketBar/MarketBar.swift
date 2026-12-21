@@ -576,6 +576,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var selectedProvider: GoldProvider = .zheShang
     private var refreshInterval: RefreshIntervalOption = .one
+    /// 菜单栏那个数字显示什么：金价（默认）或自选清单里的某只标的
+    private var menuBarDisplay: MenuBarDisplay = .gold
     /// 气泡到弹窗的等待时间（用户可调，默认 30 秒）
     private var reminderAcknowledge: ReminderAcknowledgeOption = .defaultOption
     private var timer: Timer?
@@ -1017,13 +1019,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateStatusTitle() {
         guard let button = statusItem.button else { return }
 
-        // 状态栏平时只显示价格，例如 "1049.59"
+        // 状态栏平时只显示一个价格：金价（例如 "1049.59"），或菜单「菜单栏显示」选中的自选标的现价
         //
         // 会议模式下不显示价格，但**必须留点东西**：statusItem 是 variableLength，
         // 标题为空会缩到几乎点不到，人就找不回来关不掉了（热键成了唯一退路）。
         // 用一个一眼看得出「不是价格」的占位，顺带也就知道自己还在会议模式里
         let attributed = NSAttributedString(
-            string: meetingMode.isOn ? "——" : format(price: currentPrice),
+            string: meetingMode.isOn
+                ? "——"
+                : menuBarDisplay.title(goldPrice: currentPrice, quotes: currentStockQuotes),
             attributes: [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
                 .foregroundColor: NSColor.labelColor,
@@ -1033,7 +1037,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.image = nil
         button.imagePosition = .noImage
         button.attributedTitle = attributed
-        button.toolTip = meetingMode.isOn ? "会议模式：提醒已静音，价格不显示" : nil
+        if meetingMode.isOn {
+            button.toolTip = "会议模式：提醒已静音，价格不显示"
+        } else if case .stock(let code) = menuBarDisplay,
+                  let entry = StockWatchlist.entries.first(where: { $0.code == code }) {
+            button.toolTip = currentStockQuotes[code].map { "\(entry.name) \($0.price)" } ?? entry.name
+        } else {
+            button.toolTip = nil
+        }
     }
 
     /// 人物最终该不该显示 = 用户自己的偏好 且 不在会议模式。
@@ -1133,6 +1144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         menu.addItem(makeWatchlistMenuItem())
+        menu.addItem(makeMenuBarDisplayMenuItem())
         menu.addItem(makeReminderMenuItem())
         menu.addItem(makeWaterMenuItem())
         let hotKeyItem = NSMenuItem(title: "快捷键…", action: #selector(showHotKeySettings), keyEquivalent: "")
@@ -1328,6 +1340,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+    /// 菜单栏那个数字显示什么：金价或自选清单里的某只标的。
+    private func makeMenuBarDisplayMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "菜单栏显示", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "菜单栏显示")
+
+        let gold = NSMenuItem(
+            title: "金价",
+            action: #selector(selectMenuBarDisplay(_:)),
+            keyEquivalent: ""
+        )
+        gold.target = self
+        gold.representedObject = MenuBarDisplay.gold.savedCode
+        gold.state = menuBarDisplay == .gold ? .on : .off
+        submenu.addItem(gold)
+
+        let entries = StockWatchlist.entries
+        if !entries.isEmpty {
+            submenu.addItem(.separator())
+            for entry in entries {
+                let stock = NSMenuItem(
+                    title: "\(entry.name)（\(entry.code)）",
+                    action: #selector(selectMenuBarDisplay(_:)),
+                    keyEquivalent: ""
+                )
+                stock.target = self
+                stock.representedObject = MenuBarDisplay.stock(code: entry.code).savedCode
+                stock.state = menuBarDisplay == .stock(code: entry.code) ? .on : .off
+                submenu.addItem(stock)
+            }
+        }
+
+        menu.setSubmenu(submenu, for: item)
+        return item
+    }
+
+    @objc private func selectMenuBarDisplay(_ sender: NSMenuItem) {
+        guard let savedCode = sender.representedObject as? String else { return }
+        let display = MenuBarDisplay(savedCode: savedCode)
+        guard display != menuBarDisplay else { return }
+
+        menuBarDisplay = display
+        updateStatusTitle()
+        rebuildMenu()
+        saveSettings()
+        // 选中的标的可能这几秒刚要刷新；马上拉一次，不用等下一个定时器
+        Task { await self.refreshPrice() }
+    }
+
+    /// 选中的自选标的不在清单里了（被删掉或配置被手动改过）就回到金价。
+    @discardableResult
+    private func resetMenuBarDisplayIfStockRemoved() -> Bool {
+        guard case .stock(let code) = menuBarDisplay,
+              !StockWatchlist.entries.contains(where: { $0.code == code }) else { return false }
+        menuBarDisplay = .gold
+        return true
+    }
+
     /// 打开配置窗口（懒创建）。保存后由 `saveWatchlistConfig(_:)` 落盘并重载。
     @objc private func showWatchlistSettings() {
         let controller = watchlistSettings ?? {
@@ -1379,6 +1448,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         priceHistory.retain(keys: [Self.goldHistoryKey])
         dailyBars = [:]
         dailyBarsSessionKey = ""
+        // 菜单栏选中的标的被移出自选时，回到金价；否则保留原选择
+        if resetMenuBarDisplayIfStockRemoved() { saveSettings() }
+        updateStatusTitle()
         if hoverPanel?.isVisible == true { updateHoverPanelContent() }
     }
 
@@ -2076,6 +2148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum SettingsKey {
         static let provider = "selectedProvider"
         static let refreshInterval = "refreshInterval"
+        static let menuBarDisplay = "menuBarDisplayCode"
         static let floatingCharacterVisible = "floatingCharacterVisible"
         static let floatingCharacterSize = "floatingCharacterSize"
         static let reminderAcknowledge = "reminderAcknowledgeWindow"
@@ -2094,6 +2167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let defaults = UserDefaults.standard
         defaults.set(selectedProvider == .zheShang ? "zheShang" : "minSheng", forKey: SettingsKey.provider)
         defaults.set(refreshInterval.rawValue, forKey: SettingsKey.refreshInterval)
+        defaults.set(menuBarDisplay.savedCode, forKey: SettingsKey.menuBarDisplay)
         defaults.set(isFloatingCharacterVisible, forKey: SettingsKey.floatingCharacterVisible)
         defaults.set(floatingCharacterSize.rawValue, forKey: SettingsKey.floatingCharacterSize)
         defaults.set(reminderAcknowledge.rawValue, forKey: SettingsKey.reminderAcknowledge)
@@ -2112,6 +2186,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let providerStr = defaults.string(forKey: SettingsKey.provider) {
             selectedProvider = providerStr == "minSheng" ? .minSheng : .zheShang
         }
+        menuBarDisplay = MenuBarDisplay(savedCode: defaults.string(forKey: SettingsKey.menuBarDisplay))
+        _ = resetMenuBarDisplayIfStockRemoved()
         hidesFloatingCharacterAtEdge = defaults.bool(forKey: SettingsKey.hidesAtEdge)
         snapshotIncludesHoldings = defaults.bool(forKey: SettingsKey.snapshotHoldings)
         floatingCharacterController.hidesAtEdge = hidesFloatingCharacterAtEdge
