@@ -2754,7 +2754,9 @@ final class FloatingCharacterView: NSView {
             if let shadow { priceAttributes[.shadow] = shadow }
             result.append(NSAttributedString(string: price, attributes: priceAttributes))
             if let targetText {
-                let targetFontSize = max(1, priceFontSize * 0.58)
+                // 高度才是瓶颈：目标价用价格 0.8 倍字号时基本不占额外高度，
+                // 比 0.58 倍明显更好认（宽度放不下时二分会把整体一起缩）。
+                let targetFontSize = max(1, priceFontSize * 0.8)
                 var targetAttributes: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: targetFontSize, weight: .semibold),
                     .foregroundColor: inkColor,
