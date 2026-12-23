@@ -916,6 +916,12 @@ final class FloatingCharacterController: NSObject {
         characterView.secondPriceText = text
     }
 
+    /// 双股模式两行右侧的目标价文字（nil = 不显示）。
+    func updateDualPriceTargets(first: String?, second: String?) {
+        characterView.firstTargetText = first
+        characterView.secondTargetText = second
+    }
+
     func resetQuoteHistory() {
         marketReactionDetector.reset()
     }
@@ -2264,6 +2270,22 @@ final class FloatingCharacterView: NSView {
         }
     }
 
+    /// 双股模式第一行价格右边的目标价文字（nil = 不显示）
+    var firstTargetText: String? {
+        didSet {
+            guard firstTargetText != oldValue else { return }
+            needsDisplay = true
+        }
+    }
+
+    /// 双股模式第二行价格右边的目标价文字（nil = 不显示）
+    var secondTargetText: String? {
+        didSet {
+            guard secondTargetText != oldValue else { return }
+            needsDisplay = true
+        }
+    }
+
     var pose: FloatingCharacterPose = .happy {
         didSet {
             guard pose != oldValue else { return }
@@ -2609,7 +2631,14 @@ final class FloatingCharacterView: NSView {
 
         // 双股模式：两行都是价格，各占一半（会盖过盈亏行）
         if let secondPrice = FloatingCharacterSignLayout.normalizedProfitText(secondPriceText) {
-            drawDualPrices(first: price, second: secondPrice, in: signRect, shadow: shadow)
+            drawDualPrices(
+                first: price,
+                firstTargetText: firstTargetText,
+                second: secondPrice,
+                secondTargetText: secondTargetText,
+                in: signRect,
+                shadow: shadow
+            )
             return
         }
 
@@ -2662,19 +2691,31 @@ final class FloatingCharacterView: NSView {
     }
 
     /// 双股模式：两行等权（不像「金价 + 盈亏」那样有主次），各自适配自己那一半。
-    private func drawDualPrices(first: String, second: String, in signRect: NSRect, shadow: NSShadow) {
+    /// 每行的目标价以更小的字号接在价格右边，和价格合成一行一起缩放。
+    private func drawDualPrices(
+        first: String,
+        firstTargetText: String?,
+        second: String,
+        secondTargetText: String?,
+        in signRect: NSRect,
+        shadow: NSShadow
+    ) {
         let sizes = FloatingCharacterSignLayout.dualPriceSizes(in: signRect)
 
-        func attributed(_ text: String, _ size: CGFloat) -> NSAttributedString {
-            NSAttributedString(string: text, attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .bold),
-                .foregroundColor: Self.priceInkColor,
-                .shadow: shadow,
-            ])
-        }
-
-        let firstAttributed = attributed(first, Self.fittedFontSize(for: first, in: sizes.first))
-        let secondAttributed = attributed(second, Self.fittedFontSize(for: second, in: sizes.second))
+        let firstAttributed = Self.dualPriceAttributedString(
+            price: first,
+            targetText: firstTargetText,
+            in: sizes.first,
+            inkColor: Self.priceInkColor,
+            shadow: shadow
+        )
+        let secondAttributed = Self.dualPriceAttributedString(
+            price: second,
+            targetText: secondTargetText,
+            in: sizes.second,
+            inkColor: Self.priceInkColor,
+            shadow: shadow
+        )
         let origins = FloatingCharacterSignLayout.drawOrigins(
             priceSize: firstAttributed.size(),
             profitSize: secondAttributed.size(),
@@ -2688,6 +2729,54 @@ final class FloatingCharacterView: NSView {
             secondAttributed.draw(at: secondOrigin)
         }
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// 双股模式单行富文本：价格用大号粗体；有目标价时在其右边接一段较小的「目标 xxx」。
+    /// 两段一起做二分缩放，保证整行放得进给定的那一半。
+    static func dualPriceAttributedString(
+        price: String,
+        targetText: String?,
+        in availableSize: NSSize,
+        inkColor: NSColor,
+        shadow: NSShadow? = nil
+    ) -> NSAttributedString {
+        guard !price.isEmpty, availableSize.width > 0, availableSize.height > 0 else {
+            return NSAttributedString(string: price)
+        }
+        let targetText = targetText?.isEmpty == true ? nil : targetText
+
+        func make(_ priceFontSize: CGFloat) -> NSAttributedString {
+            let result = NSMutableAttributedString()
+            var priceAttributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: priceFontSize, weight: .bold),
+                .foregroundColor: inkColor,
+            ]
+            if let shadow { priceAttributes[.shadow] = shadow }
+            result.append(NSAttributedString(string: price, attributes: priceAttributes))
+            if let targetText {
+                let targetFontSize = max(1, priceFontSize * 0.58)
+                var targetAttributes: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: targetFontSize, weight: .semibold),
+                    .foregroundColor: inkColor,
+                ]
+                if let shadow { targetAttributes[.shadow] = shadow }
+                result.append(NSAttributedString(string: "  目标 \(targetText)", attributes: targetAttributes))
+            }
+            return result
+        }
+
+        var lower: CGFloat = 1
+        var upper: CGFloat = 48
+        for _ in 0..<12 {
+            let candidate = (lower + upper) / 2
+            let measured = make(candidate).size()
+            if measured.width <= availableSize.width, measured.height <= availableSize.height {
+                lower = candidate
+            } else {
+                upper = candidate
+            }
+        }
+        return make(max(1, floor(lower * 10) / 10))
     }
 
     static func signRect(in bounds: NSRect, normalized: NSRect) -> NSRect {

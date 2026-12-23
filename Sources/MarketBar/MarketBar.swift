@@ -580,6 +580,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var menuBarDisplay: MenuBarDisplay = .gold
     /// 举牌双股模式：选两只自选标的，牌子两行同时显示它们的现价
     private var signDualPrice: SignDualPrice = .off
+    /// 举牌双股两行右侧的目标价（只作备忘显示，不发通知）
+    private var signPriceTargets = SignPriceTargets()
     /// 气泡到弹窗的等待时间（用户可调，默认 30 秒）
     private var reminderAcknowledge: ReminderAcknowledgeOption = .defaultOption
     private var timer: Timer?
@@ -1453,6 +1455,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         submenu.addItem(.separator())
+        for (slot, title) in [(0, "第一行目标价…"), (1, "第二行目标价…")] {
+            let code = slot == 0 ? signDualPrice.firstCode : signDualPrice.secondCode
+            let target = signPriceTargets.target(for: code)
+            let targetItem = NSMenuItem(
+                title: target.map { "\(title)（当前 \(SignPriceTargets.displayText($0))）" } ?? title,
+                action: #selector(showSignPriceTargetDialog(_:)),
+                keyEquivalent: ""
+            )
+            targetItem.target = self
+            targetItem.tag = slot
+            targetItem.isEnabled = code != nil
+            submenu.addItem(targetItem)
+        }
+
+        submenu.addItem(.separator())
         let off = NSMenuItem(
             title: "关闭（恢复「菜单栏显示」+ 持仓盈亏）",
             action: #selector(turnOffSignDualPrice),
@@ -1468,6 +1485,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func shortName(for code: String) -> String {
         StockWatchlist.entries.first { $0.code == code }?.name ?? code
+    }
+
+    /// 给双股举牌的某一行设置/清除目标价（只是显示在价格右边，不触发通知）。
+    @objc private func showSignPriceTargetDialog(_ sender: NSMenuItem) {
+        let slot = sender.tag
+        guard let code = slot == 0 ? signDualPrice.firstCode : signDualPrice.secondCode else { return }
+        let name = shortName(for: code)
+        let existing = signPriceTargets.target(for: code)
+
+        let alert = NSAlert()
+        alert.messageText = "\(slot == 0 ? "第一行" : "第二行")目标价 · \(name)"
+        alert.informativeText = "显示在举牌上这只价格（\(code)）的右边，只作备忘，不会触发通知。留空或填 0 表示不显示。"
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "取消")
+        if existing != nil { alert.addButton(withTitle: "清除目标价") }
+
+        let field = NSTextField(string: existing.map(SignPriceTargets.displayText) ?? "")
+        field.placeholderString = "例如 3.00"
+        field.frame = NSRect(x: 0, y: 0, width: 220, height: 24)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+
+        let response = alert.runModal()
+        if response == .alertThirdButtonReturn {
+            signPriceTargets.set(nil, for: code)
+            applySignTargetChange()
+            return
+        }
+        guard response == .alertFirstButtonReturn else { return }
+
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            signPriceTargets.set(nil, for: code)
+            applySignTargetChange()
+            return
+        }
+        guard let value = Double(text), value.isFinite, value > 0 else {
+            let invalid = NSAlert()
+            invalid.messageText = "目标价需要是大于 0 的数字"
+            invalid.informativeText = "刚才填的是「\(text)」。请重新点菜单里的目标价再填。"
+            invalid.addButton(withTitle: "知道了")
+            NSApp.activate(ignoringOtherApps: true)
+            invalid.runModal()
+            return
+        }
+        signPriceTargets.set(value, for: code)
+        applySignTargetChange()
+    }
+
+    private func applySignTargetChange() {
+        updateFloatingCharacter()
+        rebuildMenu()
+        saveSettings()
     }
 
     @objc private func selectSignDualPrice(_ sender: NSMenuItem) {
@@ -2250,6 +2320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         static let refreshInterval = "refreshInterval"
         static let menuBarDisplay = "menuBarDisplayCode"
         static let signDualPrice = "signDualPriceCodes"
+        static let signPriceTargets = "signDualPriceTargets"
         static let floatingCharacterVisible = "floatingCharacterVisible"
         static let floatingCharacterSize = "floatingCharacterSize"
         static let reminderAcknowledge = "reminderAcknowledgeWindow"
@@ -2270,6 +2341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.set(refreshInterval.rawValue, forKey: SettingsKey.refreshInterval)
         defaults.set(menuBarDisplay.savedCode, forKey: SettingsKey.menuBarDisplay)
         defaults.set(signDualPrice.savedCodes, forKey: SettingsKey.signDualPrice)
+        defaults.set(signPriceTargets.values, forKey: SettingsKey.signPriceTargets)
         defaults.set(isFloatingCharacterVisible, forKey: SettingsKey.floatingCharacterVisible)
         defaults.set(floatingCharacterSize.rawValue, forKey: SettingsKey.floatingCharacterSize)
         defaults.set(reminderAcknowledge.rawValue, forKey: SettingsKey.reminderAcknowledge)
@@ -2292,6 +2364,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         _ = resetMenuBarDisplayIfStockRemoved()
         signDualPrice = SignDualPrice(savedCodes: defaults.stringArray(forKey: SettingsKey.signDualPrice) ?? [])
         signDualPrice.prune(keeping: Set(StockWatchlist.entries.map(\.code)))
+        if let saved = defaults.dictionary(forKey: SettingsKey.signPriceTargets) {
+            signPriceTargets = SignPriceTargets(
+                values: saved.compactMapValues { ($0 as? NSNumber)?.doubleValue }
+            )
+        }
         hidesFloatingCharacterAtEdge = defaults.bool(forKey: SettingsKey.hidesAtEdge)
         snapshotIncludesHoldings = defaults.bool(forKey: SettingsKey.snapshotHoldings)
         floatingCharacterController.hidesAtEdge = hidesFloatingCharacterAtEdge
@@ -2526,6 +2603,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         if let greeting = marketClosedGreeting() {
             floatingCharacterController.updateSecondPrice(nil)
+            floatingCharacterController.updateDualPriceTargets(first: nil, second: nil)
             floatingCharacterController.update(
                 price: greeting.headline,
                 numericPrice: displayedQuote.numericPrice,
@@ -2546,6 +2624,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let firstQuote = signDualPrice.firstCode.flatMap { currentStockQuotes[$0] }
             let direction: Bool? = firstQuote.map { $0.raise < 0 ? true : ($0.raise > 0 ? false : nil) } ?? nil
             floatingCharacterController.updateSecondPrice(dual.second)
+            floatingCharacterController.updateDualPriceTargets(
+                first: signPriceTargets.target(for: signDualPrice.firstCode).map(SignPriceTargets.displayText),
+                second: signPriceTargets.target(for: signDualPrice.secondCode).map(SignPriceTargets.displayText)
+            )
             floatingCharacterController.update(
                 price: dual.first,
                 numericPrice: firstQuote?.numericPrice ?? 0,
@@ -2553,6 +2635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
         } else {
             floatingCharacterController.updateSecondPrice(nil)
+            floatingCharacterController.updateDualPriceTargets(first: nil, second: nil)
             let quote = displayedQuote
             floatingCharacterController.update(
                 price: quote.text,

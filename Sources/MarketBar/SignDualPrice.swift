@@ -68,3 +68,37 @@ struct SignDualPrice: Equatable, Sendable {
         return self != before
     }
 }
+
+/// 举牌双股两行右侧的「目标价」：按行情代码存，换股票后旧目标不会跑到新股票旁边。
+///
+/// 只是给自己看的备忘，不触发提醒/通知。
+struct SignPriceTargets: Equatable, Sendable {
+    private(set) var values: [String: Double] = [:]
+
+    init(values: [String: Double] = [:]) {
+        for (code, value) in values where value.isFinite && value > 0 {
+            self.values[code] = value
+        }
+    }
+
+    func target(for code: String?) -> Double? {
+        guard let code else { return nil }
+        return values[code]
+    }
+
+    mutating func set(_ value: Double?, for code: String) {
+        if let value, value.isFinite, value > 0 {
+            values[code] = value
+        } else {
+            values.removeValue(forKey: code)
+        }
+    }
+
+    /// 人类可读的目标价文本：最多三位小数，多余的 0 去掉（3.00 → "3"，2.821 → "2.821"）。
+    static func displayText(_ value: Double) -> String {
+        var text = String(format: "%.3f", value)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text
+    }
+}

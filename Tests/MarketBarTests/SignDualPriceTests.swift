@@ -141,4 +141,49 @@ final class SignDualPriceTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - 目标价
+
+    func testTargetsAreStoredByCodeAndIgnoreInvalidValues() {
+        var targets = SignPriceTargets(values: ["sz159509": 3.0, "bad": -1, "nan": .nan])
+        XCTAssertEqual(targets.target(for: "sz159509"), 3.0)
+        XCTAssertNil(targets.target(for: "bad"))
+        XCTAssertNil(targets.target(for: "nan"))
+
+        targets.set(2.5, for: "sh513290")
+        XCTAssertEqual(targets.target(for: "sh513290"), 2.5)
+        targets.set(0, for: "sh513290")
+        XCTAssertNil(targets.target(for: "sh513290"))
+        targets.set(nil, for: "sz159509")
+        XCTAssertNil(targets.target(for: "sz159509"))
+    }
+
+    func testTargetDisplayTextTrimsTrailingZeros() {
+        XCTAssertEqual(SignPriceTargets.displayText(3), "3")
+        XCTAssertEqual(SignPriceTargets.displayText(3.10), "3.1")
+        XCTAssertEqual(SignPriceTargets.displayText(2.821), "2.821")
+        XCTAssertEqual(SignPriceTargets.displayText(0.349), "0.349")
+    }
+
+    @MainActor
+    func testDualPriceRowWithTargetStillFitsItsHalf() {
+        let bounds = NSRect(origin: .zero, size: FloatingCharacterSizeOption.standard.size)
+        for pose in FloatingCharacterPose.allCases {
+            let signRect = FloatingCharacterView.signRect(in: bounds, normalized: pose.normalizedSignRect)
+                .insetBy(dx: FloatingCharacterView.signTextInset.width, dy: FloatingCharacterView.signTextInset.height)
+            let sizes = FloatingCharacterSignLayout.dualPriceSizes(in: signRect)
+            for (price, target) in [("2.785", "3"), ("2.024", "2.2"), ("1049.59", "1200")] {
+                let attributed = FloatingCharacterView.dualPriceAttributedString(
+                    price: price,
+                    targetText: target,
+                    in: sizes.first,
+                    inkColor: .labelColor
+                )
+                XCTAssertEqual(attributed.string, "\(price)  目标 \(target)")
+                let measured = attributed.size()
+                XCTAssertLessThanOrEqual(measured.width, sizes.first.width + 1, "\(price) + \(target) 太宽")
+                XCTAssertLessThanOrEqual(measured.height, sizes.first.height + 1, "\(price) + \(target) 太高")
+            }
+        }
+    }
 }
