@@ -33,6 +33,14 @@ enum FloatingCharacterSignLayout {
         )
     }
 
+    /// 双股模式：上下两行是平等的两只股票现价，各占一半（没有「谁更大」之分）。
+    static func dualPriceSizes(in signRect: NSRect) -> (first: NSSize, second: NSSize) {
+        let usable = signRect.height - gap(in: signRect)
+        let half = max(0, usable / 2)
+        let size = NSSize(width: signRect.width, height: half)
+        return (size, size)
+    }
+
     /// 两行作为一整块在牌子内垂直居中后，各自绘制原点（左下角）。
     ///
     /// AppKit 的 y 轴向上：从块的顶端往下依次减高度。

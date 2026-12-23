@@ -578,6 +578,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var refreshInterval: RefreshIntervalOption = .one
     /// 菜单栏那个数字显示什么：金价（默认）或自选清单里的某只标的
     private var menuBarDisplay: MenuBarDisplay = .gold
+    /// 举牌双股模式：选两只自选标的，牌子两行同时显示它们的现价
+    private var signDualPrice: SignDualPrice = .off
     /// 气泡到弹窗的等待时间（用户可调，默认 30 秒）
     private var reminderAcknowledge: ReminderAcknowledgeOption = .defaultOption
     private var timer: Timer?
@@ -687,12 +689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         startAccessibilityRestartMonitoring()
         setupHoverTracking()
         floatingCharacterController.setSize(floatingCharacterSize)
-        let startupQuote = displayedQuote
-        floatingCharacterController.update(
-            price: startupQuote.text,
-            numericPrice: startupQuote.numericPrice,
-            isNegative: startupQuote.isNegative
-        )
+        applyFloatingPriceQuote()
         floatingCharacterController.setVisible(effectiveCharacterVisible)
         reminderCenter.start()
         // 头顶牌子只有一个位置：倒计时优先（它有时效性），不在跑时显示喝水的进度
@@ -1155,6 +1152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(makeWatchlistMenuItem())
         menu.addItem(makeMenuBarDisplayMenuItem())
+        menu.addItem(makeSignDualPriceMenuItem())
         menu.addItem(makeReminderMenuItem())
         menu.addItem(makeWaterMenuItem())
         let hotKeyItem = NSMenuItem(title: "快捷键…", action: #selector(showHotKeySettings), keyEquivalent: "")
@@ -1264,12 +1262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastUpdateTime = nil
         updateStatusTitle()
         floatingCharacterController.resetQuoteHistory()
-        let quote = displayedQuote
-        floatingCharacterController.update(
-            price: quote.text,
-            numericPrice: quote.numericPrice,
-            isNegative: quote.isNegative
-        )
+        applyFloatingPriceQuote()
         rebuildMenu()
         saveSettings()
         Task {
@@ -1410,6 +1403,98 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return true
     }
 
+    // MARK: - 举牌双股显示
+
+    /// 举牌双股显示：从自选清单（含持仓）里选两只，牌子两行同时显示它们的现价。
+    private func makeSignDualPriceMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "举牌双股显示", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "举牌双股显示")
+        let entries = StockWatchlist.entries
+
+        for (slot, title) in [(0, "第一行价格"), (1, "第二行价格")] {
+            let slotItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let slotMenu = NSMenu(title: title)
+            for entry in entries {
+                let option = NSMenuItem(
+                    title: "\(entry.name)（\(entry.code)）",
+                    action: #selector(selectSignDualPrice(_:)),
+                    keyEquivalent: ""
+                )
+                option.target = self
+                option.tag = slot
+                option.representedObject = entry.code
+                let selected = slot == 0 ? signDualPrice.firstCode : signDualPrice.secondCode
+                option.state = selected == entry.code ? .on : .off
+                slotMenu.addItem(option)
+            }
+            if entries.isEmpty {
+                let empty = NSMenuItem(title: "自选清单是空的", action: nil, keyEquivalent: "")
+                empty.isEnabled = false
+                slotMenu.addItem(empty)
+            }
+            submenu.setSubmenu(slotMenu, for: slotItem)
+        }
+
+        if signDualPrice.isActive,
+           let first = signDualPrice.firstCode, let second = signDualPrice.secondCode {
+            submenu.addItem(.separator())
+            let current = NSMenuItem(
+                title: "当前：\(shortName(for: first)) + \(shortName(for: second))",
+                action: nil,
+                keyEquivalent: ""
+            )
+            current.isEnabled = false
+            submenu.addItem(current)
+        } else if signDualPrice.firstCode != nil || signDualPrice.secondCode != nil {
+            submenu.addItem(.separator())
+            let hint = NSMenuItem(title: "再选另一只后，举牌同时显示两只价格", action: nil, keyEquivalent: "")
+            hint.isEnabled = false
+            submenu.addItem(hint)
+        }
+
+        submenu.addItem(.separator())
+        let off = NSMenuItem(
+            title: "关闭（恢复「菜单栏显示」+ 持仓盈亏）",
+            action: #selector(turnOffSignDualPrice),
+            keyEquivalent: ""
+        )
+        off.target = self
+        off.isEnabled = signDualPrice.firstCode != nil || signDualPrice.secondCode != nil
+        submenu.addItem(off)
+
+        menu.setSubmenu(submenu, for: item)
+        return item
+    }
+
+    private func shortName(for code: String) -> String {
+        StockWatchlist.entries.first { $0.code == code }?.name ?? code
+    }
+
+    @objc private func selectSignDualPrice(_ sender: NSMenuItem) {
+        guard let code = sender.representedObject as? String else { return }
+        let before = signDualPrice
+        if sender.tag == 0 {
+            signDualPrice.selectFirst(code)
+        } else {
+            signDualPrice.selectSecond(code)
+        }
+        guard signDualPrice != before else { return }
+
+        floatingCharacterController.resetQuoteHistory()
+        updateFloatingCharacter()
+        rebuildMenu()
+        saveSettings()
+    }
+
+    @objc private func turnOffSignDualPrice() {
+        guard signDualPrice != .off else { return }
+        signDualPrice = .off
+        floatingCharacterController.resetQuoteHistory()
+        updateFloatingCharacter()
+        rebuildMenu()
+        saveSettings()
+    }
+
     /// 打开配置窗口（懒创建）。保存后由 `saveWatchlistConfig(_:)` 落盘并重载。
     @objc private func showWatchlistSettings() {
         let controller = watchlistSettings ?? {
@@ -1463,6 +1548,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dailyBarsSessionKey = ""
         // 菜单栏选中的标的被移出自选时，回到金价；否则保留原选择
         if resetMenuBarDisplayIfStockRemoved() { saveSettings() }
+        if signDualPrice.prune(keeping: Set(StockWatchlist.entries.map(\.code))) { saveSettings() }
         updateStatusTitle()
         updateFloatingCharacter()
         if hoverPanel?.isVisible == true { updateHoverPanelContent() }
@@ -2163,6 +2249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         static let provider = "selectedProvider"
         static let refreshInterval = "refreshInterval"
         static let menuBarDisplay = "menuBarDisplayCode"
+        static let signDualPrice = "signDualPriceCodes"
         static let floatingCharacterVisible = "floatingCharacterVisible"
         static let floatingCharacterSize = "floatingCharacterSize"
         static let reminderAcknowledge = "reminderAcknowledgeWindow"
@@ -2182,6 +2269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.set(selectedProvider == .zheShang ? "zheShang" : "minSheng", forKey: SettingsKey.provider)
         defaults.set(refreshInterval.rawValue, forKey: SettingsKey.refreshInterval)
         defaults.set(menuBarDisplay.savedCode, forKey: SettingsKey.menuBarDisplay)
+        defaults.set(signDualPrice.savedCodes, forKey: SettingsKey.signDualPrice)
         defaults.set(isFloatingCharacterVisible, forKey: SettingsKey.floatingCharacterVisible)
         defaults.set(floatingCharacterSize.rawValue, forKey: SettingsKey.floatingCharacterSize)
         defaults.set(reminderAcknowledge.rawValue, forKey: SettingsKey.reminderAcknowledge)
@@ -2202,6 +2290,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menuBarDisplay = MenuBarDisplay(savedCode: defaults.string(forKey: SettingsKey.menuBarDisplay))
         _ = resetMenuBarDisplayIfStockRemoved()
+        signDualPrice = SignDualPrice(savedCodes: defaults.stringArray(forKey: SettingsKey.signDualPrice) ?? [])
+        signDualPrice.prune(keeping: Set(StockWatchlist.entries.map(\.code)))
         hidesFloatingCharacterAtEdge = defaults.bool(forKey: SettingsKey.hidesAtEdge)
         snapshotIncludesHoldings = defaults.bool(forKey: SettingsKey.snapshotHoldings)
         floatingCharacterController.hidesAtEdge = hidesFloatingCharacterAtEdge
@@ -2435,6 +2525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             canDisplay: effectiveCharacterVisible && !MarketCalendar.isTradingDay(Date(), holidays: holidays)
         )
         if let greeting = marketClosedGreeting() {
+            floatingCharacterController.updateSecondPrice(nil)
             floatingCharacterController.update(
                 price: greeting.headline,
                 numericPrice: displayedQuote.numericPrice,
@@ -2442,12 +2533,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 profitLossText: greeting.greeting
             )
         } else {
+            applyFloatingPriceQuote()
+            floatingCharacterController.updateProfitLoss(totalProfitLossText() ?? "")
+        }
+    }
+
+    /// 往上送举牌当前的价格行。
+    /// 双股模式（两只都选好）→ 两行都是股票现价；否则 → 「菜单栏显示」那个值。
+    /// 情绪/跳动按双股模式的第一行这只判定。
+    private func applyFloatingPriceQuote() {
+        if let dual = signDualPrice.lineTexts(quotes: currentStockQuotes) {
+            let firstQuote = signDualPrice.firstCode.flatMap { currentStockQuotes[$0] }
+            let direction: Bool? = firstQuote.map { $0.raise < 0 ? true : ($0.raise > 0 ? false : nil) } ?? nil
+            floatingCharacterController.updateSecondPrice(dual.second)
+            floatingCharacterController.update(
+                price: dual.first,
+                numericPrice: firstQuote?.numericPrice ?? 0,
+                isNegative: direction
+            )
+        } else {
+            floatingCharacterController.updateSecondPrice(nil)
             let quote = displayedQuote
             floatingCharacterController.update(
                 price: quote.text,
                 numericPrice: quote.numericPrice,
-                isNegative: quote.isNegative,
-                profitLossText: totalProfitLossText() ?? ""
+                isNegative: quote.isNegative
             )
         }
     }

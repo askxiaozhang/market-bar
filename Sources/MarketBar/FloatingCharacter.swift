@@ -911,6 +911,11 @@ final class FloatingCharacterController: NSObject {
         characterView.profitLossText = text
     }
 
+    /// 只更新举牌第二行（双股模式的第二只现价）。传 nil 关闭双股模式，恢复盈亏行。
+    func updateSecondPrice(_ text: String?) {
+        characterView.secondPriceText = text
+    }
+
     func resetQuoteHistory() {
         marketReactionDetector.reset()
     }
@@ -2251,6 +2256,14 @@ final class FloatingCharacterView: NSView {
         }
     }
 
+    /// 双股模式的第二行：第二只股票的现价。非 nil 时第二行画它、不画盈亏。
+    var secondPriceText: String? {
+        didSet {
+            guard secondPriceText != oldValue else { return }
+            needsDisplay = true
+        }
+    }
+
     var pose: FloatingCharacterPose = .happy {
         didSet {
             guard pose != oldValue else { return }
@@ -2589,6 +2602,17 @@ final class FloatingCharacterView: NSView {
             .insetBy(dx: Self.signTextInset.width, dy: Self.signTextInset.height)
         guard signRect.width > 0, signRect.height > 0 else { return }
 
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.white.withAlphaComponent(0.75)
+        shadow.shadowBlurRadius = 1
+        shadow.shadowOffset = NSSize(width: 0, height: -1)
+
+        // 双股模式：两行都是价格，各占一半（会盖过盈亏行）
+        if let secondPrice = FloatingCharacterSignLayout.normalizedProfitText(secondPriceText) {
+            drawDualPrices(first: price, second: secondPrice, in: signRect, shadow: shadow)
+            return
+        }
+
         // 第二行（组合当日盈亏）没有数据时，可用区就是整个牌子 —— 退化成单行，与改动前一致
         let profitText = FloatingCharacterSignLayout.normalizedProfitText(profitLossText)
         let available = FloatingCharacterSignLayout.availableSizes(in: signRect, hasProfit: profitText != nil)
@@ -2605,11 +2629,6 @@ final class FloatingCharacterView: NSView {
                 $0 * FloatingCharacterSignLayout.priceFontScale
             )
         } ?? Self.fittedFontSize(for: price, in: available.price)
-
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.white.withAlphaComponent(0.75)
-        shadow.shadowBlurRadius = 1
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
 
         let priceAttributed = NSAttributedString(string: price, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: priceFontSize, weight: .semibold),
@@ -2638,6 +2657,35 @@ final class FloatingCharacterView: NSView {
         priceAttributed.draw(at: origins.price)
         if let profitAttributed, let profitOrigin = origins.profit {
             profitAttributed.draw(at: profitOrigin)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// 双股模式：两行等权（不像「金价 + 盈亏」那样有主次），各自适配自己那一半。
+    private func drawDualPrices(first: String, second: String, in signRect: NSRect, shadow: NSShadow) {
+        let sizes = FloatingCharacterSignLayout.dualPriceSizes(in: signRect)
+
+        func attributed(_ text: String, _ size: CGFloat) -> NSAttributedString {
+            NSAttributedString(string: text, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .bold),
+                .foregroundColor: Self.priceInkColor,
+                .shadow: shadow,
+            ])
+        }
+
+        let firstAttributed = attributed(first, Self.fittedFontSize(for: first, in: sizes.first))
+        let secondAttributed = attributed(second, Self.fittedFontSize(for: second, in: sizes.second))
+        let origins = FloatingCharacterSignLayout.drawOrigins(
+            priceSize: firstAttributed.size(),
+            profitSize: secondAttributed.size(),
+            in: signRect
+        )
+
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: signRect).addClip()
+        firstAttributed.draw(at: origins.price)
+        if let secondOrigin = origins.profit {
+            secondAttributed.draw(at: secondOrigin)
         }
         NSGraphicsContext.restoreGraphicsState()
     }
