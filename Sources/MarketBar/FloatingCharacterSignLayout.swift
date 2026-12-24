@@ -33,12 +33,28 @@ enum FloatingCharacterSignLayout {
         )
     }
 
-    /// 双股模式：上下两行是平等的两只股票现价，各占一半（没有「谁更大」之分）。
-    static func dualPriceSizes(in signRect: NSRect) -> (first: NSSize, second: NSSize) {
-        let usable = signRect.height - gap(in: signRect)
-        let half = max(0, usable / 2)
-        let size = NSSize(width: signRect.width, height: half)
-        return (size, size)
+    /// 多股模式：n 行等分（扣掉 n-1 个间隙），每行宽度都是整个牌子。
+    static func rowSizes(in signRect: NSRect, count: Int) -> [NSSize] {
+        guard count > 0 else { return [] }
+        if count == 1 { return [signRect.size] }
+        let usable = max(0, signRect.height - gap(in: signRect) * CGFloat(count - 1))
+        return Array(repeating: NSSize(width: signRect.width, height: usable / CGFloat(count)), count: count)
+    }
+
+    /// 多股模式的 n 行作为一整块在牌子内垂直居中后，各自绘制原点（左下角）。
+    static func drawOrigins(rowSizes: [NSSize], in signRect: NSRect) -> [NSPoint] {
+        guard !rowSizes.isEmpty else { return [] }
+        let spacing = gap(in: signRect)
+        let blockHeight = rowSizes.reduce(0) { $0 + $1.height } + spacing * CGFloat(rowSizes.count - 1)
+        var top = signRect.midY + blockHeight / 2
+        var origins: [NSPoint] = []
+        origins.reserveCapacity(rowSizes.count)
+        for size in rowSizes {
+            top -= size.height
+            origins.append(NSPoint(x: signRect.midX - size.width / 2, y: top))
+            top -= spacing
+        }
+        return origins
     }
 
     /// 两行作为一整块在牌子内垂直居中后，各自绘制原点（左下角）。

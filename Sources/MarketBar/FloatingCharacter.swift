@@ -911,15 +911,9 @@ final class FloatingCharacterController: NSObject {
         characterView.profitLossText = text
     }
 
-    /// 只更新举牌第二行（双股模式的第二只现价）。传 nil 关闭双股模式，恢复盈亏行。
-    func updateSecondPrice(_ text: String?) {
-        characterView.secondPriceText = text
-    }
-
-    /// 双股模式两行右侧的目标价文字（nil = 不显示）。
-    func updateDualPriceTargets(first: String?, second: String?) {
-        characterView.firstTargetText = first
-        characterView.secondTargetText = second
+    /// 举牌多股模式的每行（价格 + 可选目标价）。传空数组关闭多股模式，恢复原显示。
+    func updateBoardRows(_ rows: [SignBoardRow]) {
+        characterView.boardRows = rows
     }
 
     func resetQuoteHistory() {
@@ -2262,26 +2256,11 @@ final class FloatingCharacterView: NSView {
         }
     }
 
-    /// 双股模式的第二行：第二只股票的现价。非 nil 时第二行画它、不画盈亏。
-    var secondPriceText: String? {
+    /// 多股模式的每行（价格 + 右侧可选目标价）。空数组 = 普通模式
+    /// （画 `price`，有 `profitLossText` 时画第二行盈亏），覆盖原行为。
+    var boardRows: [SignBoardRow] = [] {
         didSet {
-            guard secondPriceText != oldValue else { return }
-            needsDisplay = true
-        }
-    }
-
-    /// 双股模式第一行价格右边的目标价文字（nil = 不显示）
-    var firstTargetText: String? {
-        didSet {
-            guard firstTargetText != oldValue else { return }
-            needsDisplay = true
-        }
-    }
-
-    /// 双股模式第二行价格右边的目标价文字（nil = 不显示）
-    var secondTargetText: String? {
-        didSet {
-            guard secondTargetText != oldValue else { return }
+            guard boardRows != oldValue else { return }
             needsDisplay = true
         }
     }
@@ -2629,16 +2608,9 @@ final class FloatingCharacterView: NSView {
         shadow.shadowBlurRadius = 1
         shadow.shadowOffset = NSSize(width: 0, height: -1)
 
-        // 双股模式：两行都是价格，各占一半（会盖过盈亏行）
-        if let secondPrice = FloatingCharacterSignLayout.normalizedProfitText(secondPriceText) {
-            drawDualPrices(
-                first: price,
-                firstTargetText: firstTargetText,
-                second: secondPrice,
-                secondTargetText: secondTargetText,
-                in: signRect,
-                shadow: shadow
-            )
+        // 多股模式：选了几只就画几行价格（会盖过盈亏行）
+        if !boardRows.isEmpty {
+            drawBoardRows(in: signRect, shadow: shadow)
             return
         }
 
@@ -2690,50 +2662,35 @@ final class FloatingCharacterView: NSView {
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    /// 双股模式：两行等权（不像「金价 + 盈亏」那样有主次），各自适配自己那一半。
-    /// 每行的目标价以更小的字号接在价格右边，和价格合成一行一起缩放。
-    private func drawDualPrices(
-        first: String,
-        firstTargetText: String?,
-        second: String,
-        secondTargetText: String?,
-        in signRect: NSRect,
-        shadow: NSShadow
-    ) {
-        let sizes = FloatingCharacterSignLayout.dualPriceSizes(in: signRect)
-
-        let firstAttributed = Self.dualPriceAttributedString(
-            price: first,
-            targetText: firstTargetText,
-            in: sizes.first,
-            inkColor: Self.priceInkColor,
-            shadow: shadow
-        )
-        let secondAttributed = Self.dualPriceAttributedString(
-            price: second,
-            targetText: secondTargetText,
-            in: sizes.second,
-            inkColor: Self.priceInkColor,
-            shadow: shadow
-        )
+    /// 多股模式：选了几只就等权画几行（不像「金价 + 盈亏」那样有主次），
+    /// 各自适配自己那一份。每行的目标价以更小的字号接在价格右边，和价格合成一行一起缩放。
+    private func drawBoardRows(in signRect: NSRect, shadow: NSShadow) {
+        let sizes = FloatingCharacterSignLayout.rowSizes(in: signRect, count: boardRows.count)
+        let attributed = zip(boardRows, sizes).map { row, size in
+            Self.boardRowAttributedString(
+                price: row.price,
+                targetText: row.targetText,
+                in: size,
+                inkColor: Self.priceInkColor,
+                shadow: shadow
+            )
+        }
         let origins = FloatingCharacterSignLayout.drawOrigins(
-            priceSize: firstAttributed.size(),
-            profitSize: secondAttributed.size(),
+            rowSizes: attributed.map { $0.size() },
             in: signRect
         )
 
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: signRect).addClip()
-        firstAttributed.draw(at: origins.price)
-        if let secondOrigin = origins.profit {
-            secondAttributed.draw(at: secondOrigin)
+        for (text, origin) in zip(attributed, origins) {
+            text.draw(at: origin)
         }
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    /// 双股模式单行富文本：价格用大号粗体；有目标价时在其右边接一段较小的「目标 xxx」。
-    /// 两段一起做二分缩放，保证整行放得进给定的那一半。
-    static func dualPriceAttributedString(
+    /// 多股模式单行富文本：价格用大号粗体；有目标价时在其右边接一段较小的「目标 xxx」。
+    /// 两段一起做二分缩放，保证整行放得进给定的那一行。
+    static func boardRowAttributedString(
         price: String,
         targetText: String?,
         in availableSize: NSSize,

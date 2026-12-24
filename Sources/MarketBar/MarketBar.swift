@@ -578,9 +578,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var refreshInterval: RefreshIntervalOption = .one
     /// 菜单栏那个数字显示什么：金价（默认）或自选清单里的某只标的
     private var menuBarDisplay: MenuBarDisplay = .gold
-    /// 举牌双股模式：选两只自选标的，牌子两行同时显示它们的现价
-    private var signDualPrice: SignDualPrice = .off
-    /// 举牌双股两行右侧的目标价（只作备忘显示，不发通知）
+    /// 举牌多股模式：选中的自选标的按勾选顺序逐行显示现价（有几只画几行）
+    private var signBoard: SignPriceBoard = .off
+    /// 举牌多股每行右侧的目标价（只作备忘显示，不发通知）
     private var signPriceTargets = SignPriceTargets()
     /// 气泡到弹窗的等待时间（用户可调，默认 30 秒）
     private var reminderAcknowledge: ReminderAcknowledgeOption = .defaultOption
@@ -754,7 +754,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         water.isEnabled = waterTracker.isEnabled
         menu.addItem(water)
 
-        // 双股举牌的两行目标价：右键人物就能直接改，不用绕到菜单栏的菜单里。
+        // 举牌多股每行的目标价：右键人物就能直接改，不用绕到菜单栏的菜单里。
         for item in makeCharacterTargetMenuItems() {
             menu.addItem(item)
         }
@@ -788,24 +788,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.popUp(positioning: nil, at: NSPoint(x: anchor.midX, y: anchor.maxY), in: nil)
     }
 
-    /// 右键菜单里的「目标价」项：只列出已选好标的的那几行。
+    /// 右键菜单里的「目标价」项：按举牌顺序列出已选的每一行（可多只）。
     private func makeCharacterTargetMenuItems() -> [NSMenuItem] {
-        var items: [NSMenuItem] = []
-        for (slot, label) in [(0, "第一行"), (1, "第二行")] {
-            guard let code = slot == 0 ? signDualPrice.firstCode : signDualPrice.secondCode else { continue }
+        signBoard.codes.enumerated().map { index, code in
             let current = signPriceTargets.target(for: code)
                 .map { " · 当前 \(SignPriceTargets.displayText($0))" } ?? " · 未设"
             let item = NSMenuItem(
-                title: "\(label)目标价：\(shortName(for: code))\(current)…",
+                title: "第\(index + 1)行目标价：\(shortName(for: code))\(current)…",
                 action: #selector(showSignPriceTargetDialog(_:)),
                 keyEquivalent: ""
             )
             item.target = self
-            item.tag = slot
+            item.representedObject = code
             item.image = Self.menuSymbol("target")
-            items.append(item)
+            return item
         }
-        return items
     }
 
     /// 菜单图标。取不到就返回 nil（那一项就没有图标，不至于变形）——
@@ -1179,7 +1176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(makeWatchlistMenuItem())
         menu.addItem(makeMenuBarDisplayMenuItem())
-        menu.addItem(makeSignDualPriceMenuItem())
+        menu.addItem(makeSignBoardMenuItem())
         menu.addItem(makeReminderMenuItem())
         menu.addItem(makeWaterMenuItem())
         let hotKeyItem = NSMenuItem(title: "快捷键…", action: #selector(showHotKeySettings), keyEquivalent: "")
@@ -1430,79 +1427,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return true
     }
 
-    // MARK: - 举牌双股显示
+    // MARK: - 举牌多股显示
 
-    /// 举牌双股显示：从自选清单（含持仓）里选两只，牌子两行同时显示它们的现价。
-    private func makeSignDualPriceMenuItem() -> NSMenuItem {
-        let item = NSMenuItem(title: "举牌双股显示", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "举牌双股显示")
+    /// 举牌显示标的：可勾选任意多个自选标的；牌子有几只就画几行现价。
+    private func makeSignBoardMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "举牌显示标的", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "举牌显示标的")
         let entries = StockWatchlist.entries
 
-        for (slot, title) in [(0, "第一行价格"), (1, "第二行价格")] {
-            let slotItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            let slotMenu = NSMenu(title: title)
-            for entry in entries {
-                let option = NSMenuItem(
-                    title: "\(entry.name)（\(entry.code)）",
-                    action: #selector(selectSignDualPrice(_:)),
-                    keyEquivalent: ""
-                )
-                option.target = self
-                option.tag = slot
-                option.representedObject = entry.code
-                let selected = slot == 0 ? signDualPrice.firstCode : signDualPrice.secondCode
-                option.state = selected == entry.code ? .on : .off
-                slotMenu.addItem(option)
-            }
-            if entries.isEmpty {
-                let empty = NSMenuItem(title: "自选清单是空的", action: nil, keyEquivalent: "")
-                empty.isEnabled = false
-                slotMenu.addItem(empty)
-            }
-            submenu.setSubmenu(slotMenu, for: slotItem)
+        for entry in entries {
+            let option = NSMenuItem(
+                title: "\(entry.name)（\(entry.code)）",
+                action: #selector(toggleSignBoardStock(_:)),
+                keyEquivalent: ""
+            )
+            option.target = self
+            option.representedObject = entry.code
+            option.state = signBoard.codes.contains(entry.code) ? .on : .off
+            submenu.addItem(option)
+        }
+        if entries.isEmpty {
+            let empty = NSMenuItem(title: "自选清单是空的", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            submenu.addItem(empty)
         }
 
-        if signDualPrice.isActive,
-           let first = signDualPrice.firstCode, let second = signDualPrice.secondCode {
+        if signBoard.isActive {
             submenu.addItem(.separator())
-            let current = NSMenuItem(
-                title: "当前：\(shortName(for: first)) + \(shortName(for: second))",
+            let orderHint = NSMenuItem(
+                title: "按勾选顺序从上到下显示，共 \(signBoard.codes.count) 行",
                 action: nil,
                 keyEquivalent: ""
             )
-            current.isEnabled = false
-            submenu.addItem(current)
-        } else if signDualPrice.firstCode != nil || signDualPrice.secondCode != nil {
-            submenu.addItem(.separator())
-            let hint = NSMenuItem(title: "再选另一只后，举牌同时显示两只价格", action: nil, keyEquivalent: "")
-            hint.isEnabled = false
-            submenu.addItem(hint)
-        }
+            orderHint.isEnabled = false
+            submenu.addItem(orderHint)
 
-        submenu.addItem(.separator())
-        for (slot, title) in [(0, "第一行目标价…"), (1, "第二行目标价…")] {
-            let code = slot == 0 ? signDualPrice.firstCode : signDualPrice.secondCode
-            let target = signPriceTargets.target(for: code)
-            let targetItem = NSMenuItem(
-                title: target.map { "\(title)（当前 \(SignPriceTargets.displayText($0))）" } ?? title,
-                action: #selector(showSignPriceTargetDialog(_:)),
+            for (index, code) in signBoard.codes.enumerated() {
+                let current = signPriceTargets.target(for: code)
+                    .map { " · 当前 \(SignPriceTargets.displayText($0))" } ?? " · 未设"
+                let targetItem = NSMenuItem(
+                    title: "第\(index + 1)行目标价：\(shortName(for: code))\(current)…",
+                    action: #selector(showSignPriceTargetDialog(_:)),
+                    keyEquivalent: ""
+                )
+                targetItem.target = self
+                targetItem.representedObject = code
+                submenu.addItem(targetItem)
+            }
+
+            submenu.addItem(.separator())
+            let off = NSMenuItem(
+                title: "清空（恢复「菜单栏显示」+ 持仓盈亏）",
+                action: #selector(clearSignBoard),
                 keyEquivalent: ""
             )
-            targetItem.target = self
-            targetItem.tag = slot
-            targetItem.isEnabled = code != nil
-            submenu.addItem(targetItem)
+            off.target = self
+            submenu.addItem(off)
         }
-
-        submenu.addItem(.separator())
-        let off = NSMenuItem(
-            title: "关闭（恢复「菜单栏显示」+ 持仓盈亏）",
-            action: #selector(turnOffSignDualPrice),
-            keyEquivalent: ""
-        )
-        off.target = self
-        off.isEnabled = signDualPrice.firstCode != nil || signDualPrice.secondCode != nil
-        submenu.addItem(off)
 
         menu.setSubmenu(submenu, for: item)
         return item
@@ -1512,15 +1493,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         StockWatchlist.entries.first { $0.code == code }?.name ?? code
     }
 
-    /// 给双股举牌的某一行设置/清除目标价（只是显示在价格右边，不触发通知）。
+    /// 给举牌上的某一行设置/清除目标价（只是显示在价格右边，不触发通知）。
     @objc private func showSignPriceTargetDialog(_ sender: NSMenuItem) {
-        let slot = sender.tag
-        guard let code = slot == 0 ? signDualPrice.firstCode : signDualPrice.secondCode else { return }
+        guard let code = sender.representedObject as? String else { return }
         let name = shortName(for: code)
         let existing = signPriceTargets.target(for: code)
+        let row = signBoard.codes.firstIndex(of: code).map { $0 + 1 }
 
         let alert = NSAlert()
-        alert.messageText = "\(slot == 0 ? "第一行" : "第二行")目标价 · \(name)"
+        alert.messageText = row.map { "第\($0)行目标价 · \(name)" } ?? "目标价 · \(name)"
         alert.informativeText = "显示在举牌上这只价格（\(code)）的右边，只作备忘，不会触发通知。留空或填 0 表示不显示。"
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "取消")
@@ -1565,15 +1546,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         saveSettings()
     }
 
-    @objc private func selectSignDualPrice(_ sender: NSMenuItem) {
+    @objc private func toggleSignBoardStock(_ sender: NSMenuItem) {
         guard let code = sender.representedObject as? String else { return }
-        let before = signDualPrice
-        if sender.tag == 0 {
-            signDualPrice.selectFirst(code)
-        } else {
-            signDualPrice.selectSecond(code)
-        }
-        guard signDualPrice != before else { return }
+        let before = signBoard
+        signBoard.toggle(code)
+        guard signBoard != before else { return }
 
         floatingCharacterController.resetQuoteHistory()
         updateFloatingCharacter()
@@ -1581,9 +1558,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         saveSettings()
     }
 
-    @objc private func turnOffSignDualPrice() {
-        guard signDualPrice != .off else { return }
-        signDualPrice = .off
+    @objc private func clearSignBoard() {
+        guard signBoard.isActive else { return }
+        signBoard.removeAll()
         floatingCharacterController.resetQuoteHistory()
         updateFloatingCharacter()
         rebuildMenu()
@@ -1643,7 +1620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dailyBarsSessionKey = ""
         // 菜单栏选中的标的被移出自选时，回到金价；否则保留原选择
         if resetMenuBarDisplayIfStockRemoved() { saveSettings() }
-        if signDualPrice.prune(keeping: Set(StockWatchlist.entries.map(\.code))) { saveSettings() }
+        if signBoard.prune(keeping: Set(StockWatchlist.entries.map(\.code))) { saveSettings() }
         updateStatusTitle()
         updateFloatingCharacter()
         if hoverPanel?.isVisible == true { updateHoverPanelContent() }
@@ -2344,7 +2321,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         static let provider = "selectedProvider"
         static let refreshInterval = "refreshInterval"
         static let menuBarDisplay = "menuBarDisplayCode"
-        static let signDualPrice = "signDualPriceCodes"
+        static let signBoard = "signBoardCodes"
+        static let legacySignDualPrice = "signDualPriceCodes"
         static let signPriceTargets = "signDualPriceTargets"
         static let floatingCharacterVisible = "floatingCharacterVisible"
         static let floatingCharacterSize = "floatingCharacterSize"
@@ -2365,7 +2343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.set(selectedProvider == .zheShang ? "zheShang" : "minSheng", forKey: SettingsKey.provider)
         defaults.set(refreshInterval.rawValue, forKey: SettingsKey.refreshInterval)
         defaults.set(menuBarDisplay.savedCode, forKey: SettingsKey.menuBarDisplay)
-        defaults.set(signDualPrice.savedCodes, forKey: SettingsKey.signDualPrice)
+        defaults.set(signBoard.savedCodes, forKey: SettingsKey.signBoard)
         defaults.set(signPriceTargets.values, forKey: SettingsKey.signPriceTargets)
         defaults.set(isFloatingCharacterVisible, forKey: SettingsKey.floatingCharacterVisible)
         defaults.set(floatingCharacterSize.rawValue, forKey: SettingsKey.floatingCharacterSize)
@@ -2387,8 +2365,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menuBarDisplay = MenuBarDisplay(savedCode: defaults.string(forKey: SettingsKey.menuBarDisplay))
         _ = resetMenuBarDisplayIfStockRemoved()
-        signDualPrice = SignDualPrice(savedCodes: defaults.stringArray(forKey: SettingsKey.signDualPrice) ?? [])
-        signDualPrice.prune(keeping: Set(StockWatchlist.entries.map(\.code)))
+        let savedBoard = defaults.stringArray(forKey: SettingsKey.signBoard)
+            ?? defaults.stringArray(forKey: SettingsKey.legacySignDualPrice)
+        signBoard = SignPriceBoard(savedCodes: savedBoard ?? [])
+        signBoard.prune(keeping: Set(StockWatchlist.entries.map(\.code)))
         if let saved = defaults.dictionary(forKey: SettingsKey.signPriceTargets) {
             signPriceTargets = SignPriceTargets(
                 values: saved.compactMapValues { ($0 as? NSNumber)?.doubleValue }
@@ -2627,8 +2607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             canDisplay: effectiveCharacterVisible && !MarketCalendar.isTradingDay(Date(), holidays: holidays)
         )
         if let greeting = marketClosedGreeting() {
-            floatingCharacterController.updateSecondPrice(nil)
-            floatingCharacterController.updateDualPriceTargets(first: nil, second: nil)
+            floatingCharacterController.updateBoardRows([])
             floatingCharacterController.update(
                 price: greeting.headline,
                 numericPrice: displayedQuote.numericPrice,
@@ -2642,25 +2621,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// 往上送举牌当前的价格行。
-    /// 双股模式（两只都选好）→ 两行都是股票现价；否则 → 「菜单栏显示」那个值。
-    /// 情绪/跳动按双股模式的第一行这只判定。
+    /// 多股模式（选了标的）→ 有几只画几行现价（每行可带目标价）；
+    /// 否则 → 「菜单栏显示」那个值。情绪/跳动按第一行这只判定。
     private func applyFloatingPriceQuote() {
-        if let dual = signDualPrice.lineTexts(quotes: currentStockQuotes) {
-            let firstQuote = signDualPrice.firstCode.flatMap { currentStockQuotes[$0] }
+        let rows = signBoard.rows(quotes: currentStockQuotes, targets: signPriceTargets)
+        if let first = rows.first {
+            let firstQuote = currentStockQuotes[first.code]
             let direction: Bool? = firstQuote.map { $0.raise < 0 ? true : ($0.raise > 0 ? false : nil) } ?? nil
-            floatingCharacterController.updateSecondPrice(dual.second)
-            floatingCharacterController.updateDualPriceTargets(
-                first: signPriceTargets.target(for: signDualPrice.firstCode).map(SignPriceTargets.displayText),
-                second: signPriceTargets.target(for: signDualPrice.secondCode).map(SignPriceTargets.displayText)
-            )
+            floatingCharacterController.updateBoardRows(rows)
             floatingCharacterController.update(
-                price: dual.first,
+                price: first.price,
                 numericPrice: firstQuote?.numericPrice ?? 0,
                 isNegative: direction
             )
         } else {
-            floatingCharacterController.updateSecondPrice(nil)
-            floatingCharacterController.updateDualPriceTargets(first: nil, second: nil)
+            floatingCharacterController.updateBoardRows([])
             let quote = displayedQuote
             floatingCharacterController.update(
                 price: quote.text,
