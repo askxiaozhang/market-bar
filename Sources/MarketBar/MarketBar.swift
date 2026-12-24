@@ -762,6 +762,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item)
         }
 
+        // 自选配置：右键人物也能直接打开「编辑自选与持仓…」（和菜单栏里那份子菜单相同）
+        let watchlistItem = NSMenuItem(title: "自选配置", action: nil, keyEquivalent: "")
+        watchlistItem.submenu = makeWatchlistSubmenu()
+        menu.addItem(watchlistItem)
+
         menu.addItem(NSMenuItem.separator())
 
         let meeting = NSMenuItem(
@@ -1351,6 +1356,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func makeWatchlistMenuItem() -> NSMenuItem {
         let item = NSMenuItem(title: "自选配置", action: nil, keyEquivalent: "")
+        menu.setSubmenu(makeWatchlistSubmenu(), for: item)
+        return item
+    }
+
+    /// 自选配置的子菜单（编辑自选与持仓 / 打开配置文件 / 重新载入配置）。
+    /// 菜单栏的「自选配置」和右键人物的快捷菜单共用这一份。
+    private func makeWatchlistSubmenu() -> NSMenu {
         let submenu = NSMenu(title: "自选配置")
 
         let edit = NSMenuItem(title: "编辑自选与持仓…", action: #selector(showWatchlistSettings), keyEquivalent: "")
@@ -1367,8 +1379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reload.target = self
         submenu.addItem(reload)
 
-        menu.setSubmenu(submenu, for: item)
-        return item
+        return submenu
     }
 
     /// 菜单栏那个数字显示什么：金价或自选清单里的某只标的。
