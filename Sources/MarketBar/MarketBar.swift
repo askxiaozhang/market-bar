@@ -754,6 +754,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         water.isEnabled = waterTracker.isEnabled
         menu.addItem(water)
 
+        // 举牌显示标的：右键就能直接勾选/取消哪几只（来自自选清单/持仓）。
+        menu.addItem(makeCharacterBoardMenuItem())
+
         // 举牌多股每行的目标价：右键人物就能直接改，不用绕到菜单栏的菜单里。
         for item in makeCharacterTargetMenuItems() {
             menu.addItem(item)
@@ -1429,13 +1432,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - 举牌多股显示
 
-    /// 举牌显示标的：可勾选任意多个自选标的；牌子有几只就画几行现价。
-    private func makeSignBoardMenuItem() -> NSMenuItem {
-        let item = NSMenuItem(title: "举牌显示标的", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "举牌显示标的")
-        let entries = StockWatchlist.entries
-
-        for entry in entries {
+    /// 「举牌显示标的」的勾选项：主菜单和右键人物菜单共用。
+    /// 点一下切换是否在举牌上显示；显示顺序按勾选的先后。
+    private func makeSignBoardStockItems() -> [NSMenuItem] {
+        if StockWatchlist.entries.isEmpty {
+            let empty = NSMenuItem(title: "自选清单是空的", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            return [empty]
+        }
+        return StockWatchlist.entries.map { entry in
             let option = NSMenuItem(
                 title: "\(entry.name)（\(entry.code)）",
                 action: #selector(toggleSignBoardStock(_:)),
@@ -1444,13 +1449,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             option.target = self
             option.representedObject = entry.code
             option.state = signBoard.codes.contains(entry.code) ? .on : .off
-            submenu.addItem(option)
+            return option
         }
-        if entries.isEmpty {
-            let empty = NSMenuItem(title: "自选清单是空的", action: nil, keyEquivalent: "")
-            empty.isEnabled = false
-            submenu.addItem(empty)
+    }
+
+    /// 右键人物菜单里的「举牌显示标的」子菜单：直接勾选/取消要显示的标的。
+    private func makeCharacterBoardMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "举牌显示标的", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "举牌显示标的")
+        for option in makeSignBoardStockItems() { submenu.addItem(option) }
+        if signBoard.isActive {
+            submenu.addItem(.separator())
+            let hint = NSMenuItem(
+                title: "按勾选顺序从上到下显示，共 \(signBoard.codes.count) 行",
+                action: nil,
+                keyEquivalent: ""
+            )
+            hint.isEnabled = false
+            submenu.addItem(hint)
+            let clear = NSMenuItem(
+                title: "清空（恢复原来的显示）",
+                action: #selector(clearSignBoard),
+                keyEquivalent: ""
+            )
+            clear.target = self
+            submenu.addItem(clear)
         }
+        item.submenu = submenu
+        return item
+    }
+
+    /// 举牌显示标的：可勾选任意多个自选标的；牌子有几只就画几行现价。
+    private func makeSignBoardMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "举牌显示标的", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "举牌显示标的")
+        for option in makeSignBoardStockItems() { submenu.addItem(option) }
 
         if signBoard.isActive {
             submenu.addItem(.separator())
