@@ -754,6 +754,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         water.isEnabled = waterTracker.isEnabled
         menu.addItem(water)
 
+        // 双股举牌的两行目标价：右键人物就能直接改，不用绕到菜单栏的菜单里。
+        for item in makeCharacterTargetMenuItems() {
+            menu.addItem(item)
+        }
+
         menu.addItem(NSMenuItem.separator())
 
         let meeting = NSMenuItem(
@@ -781,6 +786,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // view 传 nil：location 就是屏幕坐标。锚点取人物顶部中间，菜单从脑袋上方弹出
         menu.popUp(positioning: nil, at: NSPoint(x: anchor.midX, y: anchor.maxY), in: nil)
+    }
+
+    /// 右键菜单里的「目标价」项：只列出已选好标的的那几行。
+    private func makeCharacterTargetMenuItems() -> [NSMenuItem] {
+        var items: [NSMenuItem] = []
+        for (slot, label) in [(0, "第一行"), (1, "第二行")] {
+            guard let code = slot == 0 ? signDualPrice.firstCode : signDualPrice.secondCode else { continue }
+            let current = signPriceTargets.target(for: code)
+                .map { " · 当前 \(SignPriceTargets.displayText($0))" } ?? " · 未设"
+            let item = NSMenuItem(
+                title: "\(label)目标价：\(shortName(for: code))\(current)…",
+                action: #selector(showSignPriceTargetDialog(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.tag = slot
+            item.image = Self.menuSymbol("target")
+            items.append(item)
+        }
+        return items
     }
 
     /// 菜单图标。取不到就返回 nil（那一项就没有图标，不至于变形）——
